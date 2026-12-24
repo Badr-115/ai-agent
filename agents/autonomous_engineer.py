@@ -27,7 +27,7 @@ TEST_COMMANDS = {
     ("python3", "-m", "pytest", "-q"),
     ("npm", "test"),
 }
-PROTECTED_NAMES = {".git", ".env", ".env.local", ".env.production"}
+PROTECTED_NAMES = {".git", ".agent-runs", ".env", ".env.local", ".env.production"}
 
 
 class FullyAutonomousBuilder:
@@ -71,11 +71,13 @@ class FullyAutonomousBuilder:
         rel = Path(filepath)
         if rel.is_absolute() or not rel.parts or ".." in rel.parts:
             raise ValueError("Rejected unsafe or absolute file path")
-        if any(part in PROTECTED_NAMES for part in rel.parts):
+        if any(part.lower() in PROTECTED_NAMES for part in rel.parts):
             raise ValueError("Rejected protected Git or secret file")
         destination = (self.workspace / rel).resolve()
         if not destination.is_relative_to(self.workspace):
             raise ValueError("Path escapes the project workspace")
+        if any(part.lower() in PROTECTED_NAMES for part in destination.relative_to(self.workspace).parts):
+            raise ValueError("Rejected protected Git or secret file")
         if len(content.encode("utf-8")) > 500_000:
             raise ValueError("Generated file exceeds the 500 KB limit")
         destination.parent.mkdir(parents=True, exist_ok=True)

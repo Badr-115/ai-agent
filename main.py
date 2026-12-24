@@ -1,5 +1,6 @@
 """Entry point. Use --demo for a zero-key, zero-cost real local tool run."""
 import argparse
+from contextlib import nullcontext
 import asyncio
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ from dotenv import load_dotenv
 
 from agents.coding_agent import CodingAgent, ScriptedProvider
 from core.protocol import AgentStep, RunStatus
+from core.journal import RunJournal
 from tools.registry import ToolRegistry
 from tools.workspace import Workspace
 
@@ -73,25 +75,39 @@ async def execute(args: argparse.Namespace) -> int:
         require_preview=True,
         approve_write=approve if args.approve_each else None,
     )
-    report = await CodingAgent(
-        GeminiProvider(model=args.model), registry, max_steps=args.max_steps,
-    ).run(args.goal)
+    journal_enabled = getattr(args, "journal", False) or getattr(args, "resume", None) is not None
+    journal_context = (RunJournal.open(workspace.root, args.goal, max_steps=args.max_steps,
+                                       allow_writes=args.apply, allow_checks=args.allow_checks,
+                                       resume_id=getattr(args, "resume", None))
+                       if journal_enabled else nullcontext(None))
+    with journal_context as journal:
+        try:
+            report = await CodingAgent(
+                GeminiProvider(model=args.model), registry, max_steps=args.max_steps, journal=journal,
+            ).run(args.goal)
+        except (ValueError, OSError, asyncio.CancelledError, KeyboardInterrupt):
+            # A checkpoint failure must not bypass the existing rollback policy.
+            if workspace.changed_files and not args.keep_unverified:
+                workspace.rollback_changes()
+            raise
 
-    if workspace.changed_files and report.status != RunStatus.VERIFIED_LOCAL:
-        if not args.keep_unverified:
-            reverted = workspace.rollback_changes()
-            report.files_changed = []
-            report.status = RunStatus.ROLLED_BACK
-            report.warning = (
-                f"Reverted {len(reverted)} locally modified files because verification "
-                "was incomplete/failed. Changes were not committed."
-            )
-        else:
-            report.warning = (
-                "Unverified changes remain in the workspace. Review them manually."
-            )
-    print(report.model_dump_json(indent=2))
-    return 0 if report.status in {RunStatus.INSPECTED, RunStatus.VERIFIED_LOCAL} else 2
+        if workspace.changed_files and report.status != RunStatus.VERIFIED_LOCAL:
+            if not args.keep_unverified:
+                reverted = workspace.rollback_changes()
+                report.files_changed = []
+                report.status = RunStatus.ROLLED_BACK
+                report.warning = (
+                    f"Reverted {len(reverted)} locally modified files because verification "
+                    "was incomplete/failed. Changes were not committed."
+                )
+            else:
+                report.warning = (
+                    "Unverified changes remain in the workspace. Review them manually."
+                )
+        if journal is not None:
+            journal.finish(report.status)
+        print(report.model_dump_json(indent=2))
+        return 0 if report.status in {RunStatus.INSPECTED, RunStatus.VERIFIED_LOCAL} else 2
 
 
 def main() -> int:
@@ -113,7 +129,26 @@ def main() -> int:
                         help="Ask for local human confirmation of each reviewed diff.")
     parser.add_argument("--keep-unverified", action="store_true",
                         help="Opt out of automatic rollback when tests do not verify edits.")
+    parser.add_argument("--journal", action="store_true",
+                        help="Record private, content-free run checkpoints under .agent-runs/.")
+    parser.add_argument("--resume", metavar="RUN_ID",
+                        help="Resume an interrupted read-only journaled run without resetting its budget.")
+    parser.add_argument("--inspect-run", metavar="RUN_ID",
+                        help="Inspect a local run checkpoint without any provider call.")
     args = parser.parse_args()
+    if args.inspect_run:
+        if args.workspace is None or args.demo or args.resume or args.journal or args.apply or args.allow_checks:
+            parser.error("--inspect-run requires --workspace and is a read-only standalone operation.")
+        try:
+            print(json.dumps(RunJournal.inspect(args.workspace, args.inspect_run), indent=2))
+            return 0
+        except (ValueError, OSError) as exc:
+            print(f"Journal inspection failed: {exc}", file=sys.stderr)
+            return 2
+    if args.demo and (args.journal or args.resume):
+        parser.error("--demo uses a temporary workspace; use a real workspace for journaling.")
+    if args.resume and (args.apply or args.allow_checks):
+        parser.error("--resume supports read-only runs without --allow-checks.")
     if args.demo:
         return demo()
     if args.workspace is None or not args.goal:

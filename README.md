@@ -11,7 +11,7 @@ A **local, evidence-first coding assistant** for a trusted workspace. A model pr
 - Can run read-only Git checks (status, diff checks). Running Python unit/pytest or npm tests requires **`--allow-checks`**, since tests execute project code.
 - Rejects arbitrary shell commands, network tools, package installation, `git push`, `git commit`, file deletion, deployment and unapproved commands.
 - Enforces model-step and file-write budgets, file-size limits, command timeouts and output truncation.
-- Outputs an evidence-based **JSON report**, including changed files, tool outcomes, budget status and verification level. A model cannot declare itself "verified" without an actual successful approved test **after the last file write**.
+- Outputs an evidence-based **JSON report**, including changed files, tool outcomes, budget status, verification level and measured model/tool timings. A model cannot declare itself "verified" without an actual successful approved test **after the last file write**.
 - Supports the maintained `google-genai` SDK and an **offline deterministic demo** with zero API consumption.
 
 ## First: real execution without paying anything
@@ -82,9 +82,61 @@ python main.py --workspace ./my-trusted-project --goal "Draft the refactor" --ap
 
 **Limitations:** The review/rollback journal exists in memory for a single process only and is not crash-proof or a full filesystem transaction. The workspace must be trusted; adversarial local processes can exploit OS-level races. Running project tests is still arbitrary execution of trusted project code. The shell subprocess environment now omits many common API keys and tokens, but this is not a guarantee against all secret exposure.
 
+## Optional run checkpoints and resource metrics
+
+All runs now report host-observed model attempts, validated responses, tool calls,
+and model/tool elapsed milliseconds. Token counts come **only** from usage metadata
+returned by the provider; each token field has a sample count. `null` means no
+measurement was supplied. A smaller sample count than model attempts means the
+sum is partial (e.g. interruption, provider failure, or an offline demo). The
+reported `total_tokens` is the provider's total, not a fabricated sum of prompt
+and answer tokens. There is no estimated dollar price or claim that a missing
+measurement means a free API call.
+
+For optional, durable metadata on a trusted local workspace:
+
+```bash
+python main.py --workspace ./my-trusted-project --goal "Inspect the code" --max-steps 8 --journal
+```
+
+Each journaled run creates an atomically replaced checkpoint in the workspace's
+ignored `.agent-runs/` directory; it is hidden from normal model file tools.
+The JSON output includes a `run_id`. The checkpoint records the original budget,
+permissions, hashed workspace/goal identities, typed tool names with success
+flags, and measured usage. It stores **no raw prompt, source, diff, tool output,
+filename, credential, or model answer**. Keep the directory private and never
+commit or share it. The same trusted-workspace/OS-isolation limitations apply.
+
+Inspect a checkpoint for a completed or interrupted run without a model call:
+
+```bash
+python main.py --workspace ./my-trusted-project --inspect-run RUN_ID
+```
+
+After an abrupt process interruption, find the run ID in `.agent-runs/*.json`.
+If the run was read-only (no `--apply` or `--allow-checks`), remains unfinished,
+and has budget remaining, resume using the **same goal and original budget**:
+
+```bash
+python main.py --workspace ./my-trusted-project --goal "Inspect the code" --max-steps 8 --resume RUN_ID
+```
+
+The OS lock rejects concurrent resumes of the same run. The budget is charged
+before each provider request, so an interrupted request is conservatively counted
+and never replayed automatically. The resumed model re-inspects the current
+workspace; prior tool outputs are not replayed or treated as verified. The provider
+call still requires an API key and may be billed. `--inspect-run` does not.
+
+Interrupted runs that permitted writes or test execution require manual review;
+resume intentionally refuses them. The journal is **not a backup of file contents,
+a crash-proof rollback system, a distributed lock, or a guarantee against power
+loss**. The existing in-process rollback remains for ordinary unverified edits.
+Review the workspace and `git diff` before taking any further action after a crash.
+
 ## Architecture
 
-- `core/protocol.py`: strict Pydantic actions, audit events and statuses.
+- `core/protocol.py`: strict Pydantic actions, audit events, statuses and usage metrics.
+- `core/journal.py`: opt-in private run metadata, atomic checkpoints, read-only resume and OS lock.
 - `agents/coding_agent.py`: bounded model/tool loop, explicit permissions, evidence-based finish.
 - `tools/workspace.py`: path policy, size budgets, diff previews, conflict detection, atomic writes and session rollback.
 - `tools/registry.py`: host-owned preview approval, real tool execution and fixed command allowlist.
@@ -114,4 +166,4 @@ See [GitHub Actions](../../actions) for actual results on the current commit.
 
 ## Technical next steps
 
-Container- or VM-level sandboxing, GUI approvals, crash-resilient transaction storage, secure remote execution workers, GitHub pull-request integration, persistent traces, dependency lockfiles, model-cost accounting, and evaluation against real benchmark tasks. Do not treat these as implemented.
+Container- or VM-level sandboxing, GUI approvals, crash-resilient **write transaction backups**, secure remote execution workers, GitHub pull-request integration, expanded tracing, dependency lockfiles, provider-specific pricing accounting, and evaluation against real benchmark tasks. Do not treat these as implemented.
