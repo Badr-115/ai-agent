@@ -25,6 +25,7 @@ class GeminiProvider(LLMProvider):
         self, prompt: str, schema: Type[BaseModel],
         system_prompt: str | None = None,
     ) -> BaseModel:
+        self.last_usage = None
         config = types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=schema,
@@ -34,6 +35,13 @@ class GeminiProvider(LLMProvider):
         response = await self.client.aio.models.generate_content(
             model=self.model_name, contents=prompt, config=config,
         )
+        usage = getattr(response, "usage_metadata", None)
+        if usage is not None:
+            self.last_usage = {
+                "input_tokens": getattr(usage, "prompt_token_count", None),
+                "output_tokens": getattr(usage, "candidates_token_count", None),
+                "total_tokens": getattr(usage, "total_token_count", None),
+            }
         parsed = response.parsed
         if isinstance(parsed, schema):
             return parsed

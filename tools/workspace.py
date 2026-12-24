@@ -12,7 +12,7 @@ import tempfile
 
 
 DENIED_DIRS = {
-    ".git", ".github", ".ssh", ".aws", ".config", ".idea", ".vscode",
+    ".git", ".github", ".agent-runs", ".ssh", ".aws", ".config", ".idea", ".vscode",
     ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache",
     ".next", ".cache", "dist", "build", "site-packages",
 }
